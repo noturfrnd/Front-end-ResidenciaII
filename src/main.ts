@@ -447,7 +447,96 @@ class ChatApp {
     return payload;
   }
 
-  private async sendChatMessage(text: string): Promise<string> {
+  private async readEventStream(response: Response, onToken: (text: string) => void): Promise<void> {
+    if (!response.body) {
+      throw new Error('A API retornou um fluxo de resposta vazio.');
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let eventType = 'message';
+    let data: string[] = [];
+
+    const dispatchEvent = (): void => {
+      if (data.length === 0) {
+        eventType = 'message';
+        return;
+      }
+
+      const eventData = data.join('\n');
+      if (eventType === 'token') {
+        let payload: unknown;
+        try {
+          payload = JSON.parse(eventData);
+        } catch {
+          throw new Error('A API retornou um token SSE inválido.');
+        }
+
+        if (typeof payload !== 'object' || payload === null || !('text' in payload) || typeof payload.text !== 'string') {
+          throw new Error('A API retornou um token SSE inválido.');
+        }
+        onToken(payload.text);
+      } else if (eventType === 'done') {
+        let payload: unknown;
+        try {
+          payload = JSON.parse(eventData);
+        } catch {
+          throw new Error('A API retornou um evento SSE de conclusão inválido.');
+        }
+
+        if (typeof payload !== 'object' || payload === null) {
+          throw new Error('A API retornou um evento SSE de conclusão inválido.');
+        }
+        if ('session_id' in payload && typeof payload.session_id === 'string') {
+          localStorage.setItem(CHAT_SESSION_STORAGE_KEY, payload.session_id);
+        }
+      }
+
+      eventType = 'message';
+      data = [];
+    };
+
+    const processLine = (line: string): void => {
+      const normalizedLine = line.endsWith('\r') ? line.slice(0, -1) : line;
+      if (normalizedLine === '') {
+        dispatchEvent();
+        return;
+      }
+      if (normalizedLine.startsWith(':')) return;
+
+      const separatorIndex = normalizedLine.indexOf(':');
+      const field = separatorIndex === -1 ? normalizedLine : normalizedLine.slice(0, separatorIndex);
+      let value = separatorIndex === -1 ? '' : normalizedLine.slice(separatorIndex + 1);
+      if (value.startsWith(' ')) value = value.slice(1);
+
+      if (field === 'event') {
+        eventType = value;
+      } else if (field === 'data') {
+        data.push(value);
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+
+      let lineBreakIndex = buffer.indexOf('\n');
+      while (lineBreakIndex !== -1) {
+        processLine(buffer.slice(0, lineBreakIndex));
+        buffer = buffer.slice(lineBreakIndex + 1);
+        lineBreakIndex = buffer.indexOf('\n');
+      }
+
+      if (done) {
+        if (buffer.length > 0) processLine(buffer);
+        dispatchEvent();
+        break;
+      }
+    }
+  }
+
+  private async sendChatMessage(text: string, onToken: (text: string) => void): Promise<string> {
     const sessionId = this.getChatSessionId() ?? this.createChatSessionId();
     const authToken = this.getSessionId();
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -455,25 +544,24 @@ class ChatApp {
       headers.Authorization = `Bearer ${authToken}`;
     }
 
-    const history = this.messages
-      .slice(0, -1)
-      .filter((message) => message.id !== 'identity-prompt' && message.sender !== 'system')
-      .slice(-50)
-      .map((message) => ({
-        role: message.sender === 'user' ? 'user' as const : 'assistant' as const,
-        content: message.text.slice(0, 4000)
-      }));
-
-    const response = await fetch(`${API_BASE_URL}/api/chat`, {
+    const response = await fetch(`${API_BASE_URL}/api/v1/chat`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ message: text, session_id: sessionId, history })
+      body: JSON.stringify({ message: text, session_id: sessionId })
     });
     if (response.status === 401 || response.status === 403) {
       localStorage.removeItem(SESSION_STORAGE_KEY);
       localStorage.removeItem(AUTHENTICATED_USER_KEY);
       this.updateAuthenticationStatus();
       throw new Error('A API não autorizou esta sessão. Verifique a autenticação do backend.');
+    }
+
+    if (response.headers.get('content-type')?.includes('text/event-stream')) {
+      if (!response.ok) {
+        await this.readApiResponse(response);
+      }
+      await this.readEventStream(response, onToken);
+      return '';
     }
 
     const payload = await this.readApiResponse(response);
@@ -509,7 +597,7 @@ class ChatApp {
     return `Encontrei ${result.total} artigo(s) relacionado(s):\n\n${articles}${keywords}`;
   }
 
-  private appendBotMessage(text: string): void {
+  private appendBotMessage(text: string): Message {
     const botMsg: Message = {
       id: `bot-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       sender: 'bot',
@@ -519,6 +607,19 @@ class ChatApp {
 
     this.messages.push(botMsg);
     this.appendMessageDOM(botMsg);
+    this.saveChatHistory();
+    this.scrollToBottom();
+    return botMsg;
+  }
+
+  private updateBotMessage(message: Message): void {
+    const row = document.getElementById(`msg-${message.id}`);
+    const bubble = row?.querySelector('.message-bubble');
+    if (!(bubble instanceof HTMLElement)) {
+      throw new Error('Não foi possível atualizar a mensagem recebida.');
+    }
+
+    bubble.innerHTML = formatMessageText(message.text);
     this.saveChatHistory();
     this.scrollToBottom();
   }
@@ -552,9 +653,22 @@ class ChatApp {
     this.showTypingIndicator();
 
     try {
-      const response = await this.sendChatMessage(text);
+      let streamedMessage: Message | null = null;
+      const response = await this.sendChatMessage(text, (token) => {
+        if (!streamedMessage) {
+          this.hideTypingIndicator();
+          streamedMessage = this.appendBotMessage('');
+        }
+
+        streamedMessage.text += token;
+        this.updateBotMessage(streamedMessage);
+      });
       this.hideTypingIndicator();
-      this.appendBotMessage(response);
+      if (!streamedMessage && response) {
+        this.appendBotMessage(response);
+      } else if (!streamedMessage) {
+        this.appendBotMessage('A API concluiu a resposta sem retornar texto.');
+      }
       sounds.playReceive();
     } catch (error) {
       this.hideTypingIndicator();
