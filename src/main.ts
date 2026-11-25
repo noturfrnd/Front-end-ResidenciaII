@@ -14,10 +14,20 @@ interface ChatSessionResponse {
   message: string;
   session_id: string;
   session_token: string;
+  conversations?: Conversation[];
   user: {
     id: number;
     name: string;
   };
+}
+
+interface Conversation {
+  session_id: string;
+  title: string;
+  messages: {
+    role: 'user' | 'assistant';
+    content: string;
+  }[];
 }
 
 interface ChatResponse {
@@ -41,6 +51,21 @@ function isChatSessionResponse(value: unknown): value is ChatSessionResponse {
     && typeof value.session_id === 'string'
     && 'session_token' in value
     && typeof value.session_token === 'string'
+    && (!('conversations' in value) || (Array.isArray(value.conversations)
+      && value.conversations.every((conversation) => typeof conversation === 'object'
+        && conversation !== null
+        && 'session_id' in conversation
+        && typeof conversation.session_id === 'string'
+        && 'title' in conversation
+        && typeof conversation.title === 'string'
+        && 'messages' in conversation
+        && Array.isArray(conversation.messages)
+        && conversation.messages.every((message: unknown) => typeof message === 'object'
+          && message !== null
+          && 'role' in message
+          && (message.role === 'user' || message.role === 'assistant')
+          && 'content' in message
+          && typeof message.content === 'string'))))
     && 'user' in value
     && typeof value.user === 'object'
     && value.user !== null
@@ -76,12 +101,15 @@ function isChatResponse(value: unknown): value is ChatResponse {
 
 class ChatApp {
   private messages: Message[] = [];
+  private conversations: Conversation[] = [];
   private isTyping: boolean = false;
   private currentTheme: 'dark' | 'light' = 'dark';
 
   // DOM elements
   private appEl!: HTMLElement;
   private messagesContainer!: HTMLElement;
+  private conversationHistoryEl!: HTMLElement;
+  private conversationListEl!: HTMLElement;
   private chatForm!: HTMLFormElement;
   private chatInput!: HTMLTextAreaElement;
   private sendBtn!: HTMLButtonElement;
@@ -174,37 +202,47 @@ class ChatApp {
         </div>
       </header>
 
-      <main id="chat-messages" class="chat-messages" aria-live="polite"></main>
+      <div class="chat-workspace">
+        <aside id="conversation-history" class="conversation-history" aria-label="Conversas anteriores" hidden>
+          <h3>Conversas anteriores</h3>
+          <nav id="conversation-list" class="conversation-list" aria-label="Histórico de conversas"></nav>
+        </aside>
+        <div class="chat-main">
+          <main id="chat-messages" class="chat-messages" aria-live="polite"></main>
 
-      <section id="quick-prompts" class="quick-prompts-container" aria-label="Quick prompts"></section>
+          <section id="quick-prompts" class="quick-prompts-container" aria-label="Quick prompts"></section>
 
-      <footer class="chat-input-area">
-        <form id="chat-form" class="input-form">
-          <textarea
-            id="chat-input"
-            class="chat-input"
-            placeholder="Digite seu username para começar..."
-            rows="1"
-            maxlength="4000"
-            required
-          ></textarea>
-          <button type="submit" id="send-btn" class="send-btn" aria-label="Send message">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="22" y1="2" x2="11" y2="13"></line>
-              <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
-            </svg>
-          </button>
-        </form>
-        <div class="input-helper">
-          <span>Enter to send, Shift+Enter for new line</span>
-          <span id="char-count">0 chars</span>
+          <footer class="chat-input-area">
+            <form id="chat-form" class="input-form">
+              <textarea
+                id="chat-input"
+                class="chat-input"
+                placeholder="Digite seu username para começar..."
+                rows="1"
+                maxlength="4000"
+                required
+              ></textarea>
+              <button type="submit" id="send-btn" class="send-btn" aria-label="Send message">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="22" y1="2" x2="11" y2="13"></line>
+                  <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+                </svg>
+              </button>
+            </form>
+            <div class="input-helper">
+              <span>Enter to send, Shift+Enter for new line</span>
+              <span id="char-count">0 chars</span>
+            </div>
+          </footer>
         </div>
-      </footer>
+      </div>
     `;
   }
 
   private bindElements(): void {
     this.messagesContainer = document.getElementById('chat-messages')!;
+    this.conversationHistoryEl = document.getElementById('conversation-history')!;
+    this.conversationListEl = document.getElementById('conversation-list')!;
     this.chatForm = document.getElementById('chat-form') as HTMLFormElement;
     this.chatInput = document.getElementById('chat-input') as HTMLTextAreaElement;
     this.sendBtn = document.getElementById('send-btn') as HTMLButtonElement;
@@ -218,7 +256,39 @@ class ChatApp {
     this.updateThemeButtonIcon();
     this.updateSoundButtonIcon();
     this.updateAuthenticationStatus();
+    this.renderConversationHistory();
     this.renderQuickPrompts();
+  }
+
+  private renderConversationHistory(): void {
+    this.conversationListEl.innerHTML = '';
+    this.conversationHistoryEl.hidden = this.conversations.length === 0;
+    this.appEl.classList.toggle('has-conversation-history', this.conversations.length > 0);
+
+    this.conversations.forEach((conversation) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'conversation-item';
+      button.textContent = conversation.title;
+      button.title = conversation.title;
+      button.setAttribute('aria-current', String(conversation.session_id === this.getChatSessionId()));
+      button.addEventListener('click', () => this.openConversation(conversation));
+      this.conversationListEl.appendChild(button);
+    });
+  }
+
+  private openConversation(conversation: Conversation): void {
+    this.messages = conversation.messages.map((message, index) => ({
+      id: `history-${conversation.session_id}-${index}`,
+      sender: message.role === 'user' ? 'user' : 'bot',
+      text: message.content,
+      timestamp: Date.now() - (conversation.messages.length - index) * 1000
+    }));
+    localStorage.setItem(CHAT_SESSION_STORAGE_KEY, conversation.session_id);
+    this.chatInput.placeholder = 'Digite sua mensagem...';
+    this.saveChatHistory();
+    this.renderAllMessages();
+    this.renderConversationHistory();
   }
 
   private renderQuickPrompts(): void {
@@ -552,6 +622,8 @@ class ChatApp {
     if (response.status === 401 || response.status === 403) {
       localStorage.removeItem(SESSION_STORAGE_KEY);
       localStorage.removeItem(AUTHENTICATED_USER_KEY);
+      this.conversations = [];
+      this.renderConversationHistory();
       this.updateAuthenticationStatus();
       throw new Error('A API não autorizou esta sessão. Verifique a autenticação do backend.');
     }
@@ -573,6 +645,8 @@ class ChatApp {
       localStorage.setItem(SESSION_STORAGE_KEY, payload.session_token);
       localStorage.setItem(CHAT_SESSION_STORAGE_KEY, payload.session_id);
       localStorage.setItem(AUTHENTICATED_USER_KEY, payload.user.name);
+      this.conversations = payload.conversations ?? [];
+      this.renderConversationHistory();
       this.chatInput.placeholder = 'Digite sua mensagem...';
       this.updateAuthenticationStatus();
       return `${payload.message}\n\n✅ **Usuário autenticado como ${payload.user.name}.**`;
@@ -687,6 +761,8 @@ class ChatApp {
     localStorage.removeItem(CHAT_SESSION_STORAGE_KEY);
     localStorage.removeItem(SESSION_STORAGE_KEY);
     localStorage.removeItem(AUTHENTICATED_USER_KEY);
+    this.conversations = [];
+    this.renderConversationHistory();
     this.updateAuthenticationStatus();
     sounds.playClear();
     this.loadChatHistory();
