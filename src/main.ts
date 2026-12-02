@@ -102,6 +102,8 @@ function isChatResponse(value: unknown): value is ChatResponse {
 class ChatApp {
   private messages: Message[] = [];
   private conversations: Conversation[] = [];
+  private currentConversation: Conversation | null = null;
+  private previousConversation: Conversation | null = null;
   private isTyping: boolean = false;
   private currentTheme: 'dark' | 'light' = 'dark';
 
@@ -126,6 +128,17 @@ class ChatApp {
   private ticketDescriptionInput!: HTMLTextAreaElement;
   private ticketStatusEl!: HTMLElement;
   private ticketSubmitBtn!: HTMLButtonElement;
+  private approvalDialog!: HTMLDialogElement;
+  private approvalForm!: HTMLFormElement;
+  private approvalTicketIdInput!: HTMLInputElement;
+  private approvalStatusEl!: HTMLElement;
+  private approvalSubmitBtn!: HTMLButtonElement;
+  private followupDialog!: HTMLDialogElement;
+  private followupForm!: HTMLFormElement;
+  private followupTicketIdInput!: HTMLInputElement;
+  private followupCommentInput!: HTMLTextAreaElement;
+  private followupStatusEl!: HTMLElement;
+  private followupSubmitBtn!: HTMLButtonElement;
 
   constructor() {
     this.initTheme();
@@ -272,6 +285,52 @@ class ChatApp {
           </div>
         </form>
       </dialog>
+
+      <dialog id="approval-dialog" class="ticket-dialog" aria-labelledby="approval-dialog-title">
+        <form id="approval-form" class="ticket-form">
+          <div class="ticket-dialog-header">
+            <div>
+              <h2 id="approval-dialog-title">Aprovar chamado</h2>
+              <p>Informe o ID do chamado que deseja aprovar.</p>
+            </div>
+            <button type="button" id="approval-close-btn" class="ticket-close-btn" aria-label="Fechar">×</button>
+          </div>
+          <label class="ticket-field">
+            <span>ID do chamado</span>
+            <input id="approval-ticket-id" name="ticketId" type="number" min="1" step="1" required>
+          </label>
+          <p id="approval-status" class="ticket-status" role="status" aria-live="polite"></p>
+          <div class="ticket-dialog-actions">
+            <button type="button" id="approval-cancel-btn" class="ticket-cancel-btn">Cancelar</button>
+            <button type="submit" id="approval-submit-btn" class="ticket-submit-btn">Aprovar chamado</button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog id="followup-dialog" class="ticket-dialog" aria-labelledby="followup-dialog-title">
+        <form id="followup-form" class="ticket-form">
+          <div class="ticket-dialog-header">
+            <div>
+              <h2 id="followup-dialog-title">Adicionar acompanhamento</h2>
+              <p>Informe o chamado e o comentário que deseja adicionar.</p>
+            </div>
+            <button type="button" id="followup-close-btn" class="ticket-close-btn" aria-label="Fechar">×</button>
+          </div>
+          <label class="ticket-field">
+            <span>ID do chamado</span>
+            <input id="followup-ticket-id" name="ticketId" type="number" min="1" step="1" required>
+          </label>
+          <label class="ticket-field">
+            <span>Comentário</span>
+            <textarea id="followup-comment" name="comment" maxlength="10000" rows="5" required></textarea>
+          </label>
+          <p id="followup-status" class="ticket-status" role="status" aria-live="polite"></p>
+          <div class="ticket-dialog-actions">
+            <button type="button" id="followup-cancel-btn" class="ticket-cancel-btn">Cancelar</button>
+            <button type="submit" id="followup-submit-btn" class="ticket-submit-btn">Enviar comentário</button>
+          </div>
+        </form>
+      </dialog>
     `;
   }
 
@@ -295,6 +354,17 @@ class ChatApp {
     this.ticketDescriptionInput = document.getElementById('ticket-description') as HTMLTextAreaElement;
     this.ticketStatusEl = document.getElementById('ticket-status')!;
     this.ticketSubmitBtn = document.getElementById('ticket-submit-btn') as HTMLButtonElement;
+    this.approvalDialog = document.getElementById('approval-dialog') as HTMLDialogElement;
+    this.approvalForm = document.getElementById('approval-form') as HTMLFormElement;
+    this.approvalTicketIdInput = document.getElementById('approval-ticket-id') as HTMLInputElement;
+    this.approvalStatusEl = document.getElementById('approval-status')!;
+    this.approvalSubmitBtn = document.getElementById('approval-submit-btn') as HTMLButtonElement;
+    this.followupDialog = document.getElementById('followup-dialog') as HTMLDialogElement;
+    this.followupForm = document.getElementById('followup-form') as HTMLFormElement;
+    this.followupTicketIdInput = document.getElementById('followup-ticket-id') as HTMLInputElement;
+    this.followupCommentInput = document.getElementById('followup-comment') as HTMLTextAreaElement;
+    this.followupStatusEl = document.getElementById('followup-status')!;
+    this.followupSubmitBtn = document.getElementById('followup-submit-btn') as HTMLButtonElement;
 
     this.updateThemeButtonIcon();
     this.updateSoundButtonIcon();
@@ -305,8 +375,28 @@ class ChatApp {
 
   private renderConversationHistory(): void {
     this.conversationListEl.innerHTML = '';
+    this.conversationHistoryEl.querySelector('.conversation-actions')?.remove();
     this.conversationHistoryEl.hidden = this.conversations.length === 0;
     this.appEl.classList.toggle('has-conversation-history', this.conversations.length > 0);
+
+    const actions = document.createElement('div');
+    actions.className = 'conversation-actions';
+
+    const newConversationButton = document.createElement('button');
+    newConversationButton.type = 'button';
+    newConversationButton.className = 'conversation-item conversation-action';
+    newConversationButton.textContent = '+ Nova conversa';
+    newConversationButton.addEventListener('click', () => this.startNewConversation());
+    actions.appendChild(newConversationButton);
+
+    const previousConversationButton = document.createElement('button');
+    previousConversationButton.type = 'button';
+    previousConversationButton.className = 'conversation-item conversation-action';
+    previousConversationButton.textContent = 'Voltar à conversa anterior';
+    previousConversationButton.disabled = this.previousConversation === null;
+    previousConversationButton.addEventListener('click', () => this.returnToPreviousConversation());
+    actions.appendChild(previousConversationButton);
+    this.conversationHistoryEl.insertBefore(actions, this.conversationListEl);
 
     this.conversations.forEach((conversation) => {
       const button = document.createElement('button');
@@ -314,13 +404,18 @@ class ChatApp {
       button.className = 'conversation-item';
       button.textContent = conversation.title;
       button.title = conversation.title;
-      button.setAttribute('aria-current', String(conversation.session_id === this.getChatSessionId()));
+      button.setAttribute('aria-current', String(conversation.session_id === this.getChatSessionId()
+        && this.currentConversation?.session_id === conversation.session_id));
       button.addEventListener('click', () => this.openConversation(conversation));
       this.conversationListEl.appendChild(button);
     });
   }
 
-  private openConversation(conversation: Conversation): void {
+  private openConversation(conversation: Conversation, rememberCurrent: boolean = true): void {
+    if (rememberCurrent && this.currentConversation?.session_id !== conversation.session_id) {
+      this.previousConversation = this.currentConversation;
+    }
+    this.currentConversation = conversation;
     this.messages = conversation.messages.map((message, index) => ({
       id: `history-${conversation.session_id}-${index}`,
       sender: message.role === 'user' ? 'user' : 'bot',
@@ -329,6 +424,36 @@ class ChatApp {
     }));
     localStorage.setItem(CHAT_SESSION_STORAGE_KEY, conversation.session_id);
     this.chatInput.placeholder = 'Digite sua mensagem...';
+    this.saveChatHistory();
+    this.renderAllMessages();
+    this.renderConversationHistory();
+  }
+
+  private returnToPreviousConversation(): void {
+    if (!this.previousConversation) return;
+
+    const conversation = this.previousConversation;
+    this.previousConversation = null;
+    this.openConversation(conversation, false);
+  }
+
+  private startNewConversation(): void {
+    if (this.currentConversation) {
+      this.previousConversation = this.currentConversation;
+    }
+    this.currentConversation = null;
+    this.createChatSessionId();
+    this.messages = [{
+      id: 'identity-prompt',
+      sender: 'bot',
+      text: this.getSessionId()
+        ? 'Olá! Como posso ajudar com o GLPI?'
+        : '👋 **Bem-vindo ao ChatBot do GLPI!**\n\nPara começar, envie seu username como primeira mensagem.',
+      timestamp: Date.now()
+    }];
+    this.chatInput.placeholder = this.getSessionId()
+      ? 'Digite sua mensagem...'
+      : 'Digite seu username para começar...';
     this.saveChatHistory();
     this.renderAllMessages();
     this.renderConversationHistory();
@@ -345,6 +470,10 @@ class ChatApp {
         if (!this.isTyping) {
           if (item.id === '1') {
             this.openTicketDialog();
+          } else if (item.id === '4') {
+            this.openFollowupDialog();
+          } else if (item.id === '5') {
+            this.openApprovalDialog();
           } else {
             this.handleSendMessage(item.prompt);
           }
@@ -409,6 +538,24 @@ class ChatApp {
     const closeTicketDialog = (): void => this.ticketDialog.close();
     document.getElementById('ticket-close-btn')!.addEventListener('click', closeTicketDialog);
     document.getElementById('ticket-cancel-btn')!.addEventListener('click', closeTicketDialog);
+
+    this.approvalForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void this.handleApprovalSubmit();
+    });
+
+    const closeApprovalDialog = (): void => this.approvalDialog.close();
+    document.getElementById('approval-close-btn')!.addEventListener('click', closeApprovalDialog);
+    document.getElementById('approval-cancel-btn')!.addEventListener('click', closeApprovalDialog);
+
+    this.followupForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void this.handleFollowupSubmit();
+    });
+
+    const closeFollowupDialog = (): void => this.followupDialog.close();
+    document.getElementById('followup-close-btn')!.addEventListener('click', closeFollowupDialog);
+    document.getElementById('followup-cancel-btn')!.addEventListener('click', closeFollowupDialog);
   }
 
   private openTicketDialog(): void {
@@ -443,6 +590,71 @@ class ChatApp {
         : 'Não foi possível abrir o chamado.';
     } finally {
       this.ticketSubmitBtn.disabled = false;
+    }
+  }
+
+  private openApprovalDialog(): void {
+    this.approvalStatusEl.textContent = this.getSessionId()
+      ? ''
+      : 'Para aprovar o chamado, autentique-se primeiro pelo chat.';
+    this.approvalDialog.showModal();
+  }
+
+  private async handleApprovalSubmit(): Promise<void> {
+    if (this.approvalSubmitBtn.disabled) return;
+
+    const ticketId = Number(this.approvalTicketIdInput.value);
+    if (!Number.isSafeInteger(ticketId) || ticketId < 1) {
+      this.approvalStatusEl.textContent = 'Informe um ID de chamado válido.';
+      return;
+    }
+
+    this.approvalSubmitBtn.disabled = true;
+    this.approvalStatusEl.textContent = 'Enviando solicitação de aprovação...';
+
+    try {
+      await this.approveTicket(ticketId);
+      this.approvalStatusEl.textContent = `Chamado #${ticketId} aprovado com sucesso.`;
+      this.approvalForm.reset();
+    } catch (error) {
+      this.approvalStatusEl.textContent = error instanceof Error
+        ? error.message
+        : 'Não foi possível aprovar o chamado.';
+    } finally {
+      this.approvalSubmitBtn.disabled = false;
+    }
+  }
+
+  private openFollowupDialog(): void {
+    this.followupStatusEl.textContent = this.getSessionId()
+      ? ''
+      : 'Para adicionar um acompanhamento, autentique-se primeiro pelo chat.';
+    this.followupDialog.showModal();
+  }
+
+  private async handleFollowupSubmit(): Promise<void> {
+    if (this.followupSubmitBtn.disabled) return;
+
+    const ticketId = Number(this.followupTicketIdInput.value);
+    const comment = this.followupCommentInput.value.trim();
+    if (!Number.isSafeInteger(ticketId) || ticketId < 1 || !comment) {
+      this.followupStatusEl.textContent = 'Informe um ID de chamado válido e um comentário.';
+      return;
+    }
+
+    this.followupSubmitBtn.disabled = true;
+    this.followupStatusEl.textContent = 'Enviando comentário...';
+
+    try {
+      await this.addTicketFollowup(ticketId, comment);
+      this.followupStatusEl.textContent = `Comentário adicionado ao chamado #${ticketId}.`;
+      this.followupForm.reset();
+    } catch (error) {
+      this.followupStatusEl.textContent = error instanceof Error
+        ? error.message
+        : 'Não foi possível adicionar o acompanhamento.';
+    } finally {
+      this.followupSubmitBtn.disabled = false;
     }
   }
 
@@ -632,6 +844,62 @@ class ChatApp {
       localStorage.removeItem(SESSION_STORAGE_KEY);
       localStorage.removeItem(AUTHENTICATED_USER_KEY);
       this.conversations = [];
+      this.currentConversation = null;
+      this.previousConversation = null;
+      this.renderConversationHistory();
+      this.updateAuthenticationStatus();
+      throw new Error('A API não autorizou esta sessão. Autentique-se novamente pelo chat.');
+    }
+
+    await this.readApiResponse(response);
+  }
+
+  private async approveTicket(ticketId: number): Promise<void> {
+    const authToken = this.getSessionId();
+    if (!authToken) {
+      throw new Error('Autentique-se primeiro enviando seu username pelo chat.');
+    }
+
+    const response = await fetch(`${API_BASE_URL}/api/v1/tickets/${ticketId}/approve`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${authToken}`
+      }
+    });
+
+    if (response.status === 401 || response.status === 403) {
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+      localStorage.removeItem(AUTHENTICATED_USER_KEY);
+      this.conversations = [];
+      this.renderConversationHistory();
+      this.updateAuthenticationStatus();
+      throw new Error('A API não autorizou esta sessão. Autentique-se novamente pelo chat.');
+    }
+
+    await this.readApiResponse(response);
+  }
+
+  private async addTicketFollowup(ticketId: number, comment: string): Promise<void> {
+    const authToken = this.getSessionId();
+    if (!authToken) {
+      throw new Error('Autentique-se primeiro enviando seu username pelo chat.');
+    }
+
+    const response = await fetch(`${API_BASE_URL}/api/tickets/${ticketId}/followups`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`
+      },
+      body: JSON.stringify({ content: comment })
+    });
+
+    if (response.status === 401 || response.status === 403) {
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+      localStorage.removeItem(AUTHENTICATED_USER_KEY);
+      this.conversations = [];
+      this.currentConversation = null;
+      this.previousConversation = null;
       this.renderConversationHistory();
       this.updateAuthenticationStatus();
       throw new Error('A API não autorizou esta sessão. Autentique-se novamente pelo chat.');
@@ -746,6 +1014,8 @@ class ChatApp {
       localStorage.removeItem(SESSION_STORAGE_KEY);
       localStorage.removeItem(AUTHENTICATED_USER_KEY);
       this.conversations = [];
+      this.currentConversation = null;
+      this.previousConversation = null;
       this.renderConversationHistory();
       this.updateAuthenticationStatus();
       throw new Error('A API não autorizou esta sessão. Verifique a autenticação do backend.');
@@ -769,6 +1039,8 @@ class ChatApp {
       localStorage.setItem(CHAT_SESSION_STORAGE_KEY, payload.session_id);
       localStorage.setItem(AUTHENTICATED_USER_KEY, payload.user.name);
       this.conversations = payload.conversations ?? [];
+      this.currentConversation = null;
+      this.previousConversation = null;
       this.renderConversationHistory();
       this.chatInput.placeholder = 'Digite sua mensagem...';
       this.updateAuthenticationStatus();
@@ -880,11 +1152,13 @@ class ChatApp {
 
   private clearChat(): void {
     this.messages = [];
+    this.conversations = [];
+    this.currentConversation = null;
+    this.previousConversation = null;
     localStorage.removeItem('nova_chat_history');
     localStorage.removeItem(CHAT_SESSION_STORAGE_KEY);
     localStorage.removeItem(SESSION_STORAGE_KEY);
     localStorage.removeItem(AUTHENTICATED_USER_KEY);
-    this.conversations = [];
     this.renderConversationHistory();
     this.updateAuthenticationStatus();
     sounds.playClear();

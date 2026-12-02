@@ -233,6 +233,13 @@ body {
   gap: 4px;
 }
 
+.conversation-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+
 .conversation-item {
   width: 100%;
   overflow: hidden;
@@ -253,6 +260,17 @@ body {
   border-color: var(--border-color);
   background: var(--chip-hover);
   color: var(--text-primary);
+}
+
+.conversation-action {
+  border-color: var(--border-color);
+  color: var(--accent-color);
+}
+
+.conversation-action:disabled {
+  color: var(--text-muted);
+  cursor: not-allowed;
+  opacity: 0.6;
 }
 
 /* Chat Messages */
