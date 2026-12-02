@@ -119,6 +119,13 @@ class ChatApp {
   private exportBtn!: HTMLButtonElement;
   private clearBtn!: HTMLButtonElement;
   private authStatusEl!: HTMLElement;
+  private ticketDialog!: HTMLDialogElement;
+  private ticketForm!: HTMLFormElement;
+  private ticketTitleInput!: HTMLInputElement;
+  private ticketCategoryInput!: HTMLInputElement;
+  private ticketDescriptionInput!: HTMLTextAreaElement;
+  private ticketStatusEl!: HTMLElement;
+  private ticketSubmitBtn!: HTMLButtonElement;
 
   constructor() {
     this.initTheme();
@@ -236,6 +243,35 @@ class ChatApp {
           </footer>
         </div>
       </div>
+
+      <dialog id="ticket-dialog" class="ticket-dialog" aria-labelledby="ticket-dialog-title">
+        <form id="ticket-form" class="ticket-form">
+          <div class="ticket-dialog-header">
+            <div>
+              <h2 id="ticket-dialog-title">Abrir chamado</h2>
+              <p>Preencha os dados para registrar sua solicitação.</p>
+            </div>
+            <button type="button" id="ticket-close-btn" class="ticket-close-btn" aria-label="Fechar">×</button>
+          </div>
+          <label class="ticket-field">
+            <span>Título</span>
+            <input id="ticket-title" name="title" type="text" maxlength="255" required>
+          </label>
+          <label class="ticket-field">
+            <span>Categoria</span>
+            <input id="ticket-category" name="category" type="text" maxlength="255" required>
+          </label>
+          <label class="ticket-field">
+            <span>Descrição</span>
+            <textarea id="ticket-description" name="description" maxlength="10000" rows="5" required></textarea>
+          </label>
+          <p id="ticket-status" class="ticket-status" role="status" aria-live="polite"></p>
+          <div class="ticket-dialog-actions">
+            <button type="button" id="ticket-cancel-btn" class="ticket-cancel-btn">Cancelar</button>
+            <button type="submit" id="ticket-submit-btn" class="ticket-submit-btn">Enviar chamado</button>
+          </div>
+        </form>
+      </dialog>
     `;
   }
 
@@ -252,6 +288,13 @@ class ChatApp {
     this.exportBtn = document.getElementById('export-btn') as HTMLButtonElement;
     this.clearBtn = document.getElementById('clear-btn') as HTMLButtonElement;
     this.authStatusEl = document.getElementById('auth-status')!;
+    this.ticketDialog = document.getElementById('ticket-dialog') as HTMLDialogElement;
+    this.ticketForm = document.getElementById('ticket-form') as HTMLFormElement;
+    this.ticketTitleInput = document.getElementById('ticket-title') as HTMLInputElement;
+    this.ticketCategoryInput = document.getElementById('ticket-category') as HTMLInputElement;
+    this.ticketDescriptionInput = document.getElementById('ticket-description') as HTMLTextAreaElement;
+    this.ticketStatusEl = document.getElementById('ticket-status')!;
+    this.ticketSubmitBtn = document.getElementById('ticket-submit-btn') as HTMLButtonElement;
 
     this.updateThemeButtonIcon();
     this.updateSoundButtonIcon();
@@ -300,7 +343,11 @@ class ChatApp {
       btn.innerHTML = `<span>${item.icon}</span> <span>${item.label}</span>`;
       btn.addEventListener('click', () => {
         if (!this.isTyping) {
-          this.handleSendMessage(item.prompt);
+          if (item.id === '1') {
+            this.openTicketDialog();
+          } else {
+            this.handleSendMessage(item.prompt);
+          }
         }
       });
       this.quickPromptsContainer.appendChild(btn);
@@ -353,6 +400,50 @@ class ChatApp {
 
     // Export chat
     this.exportBtn.addEventListener('click', () => this.exportChat());
+
+    this.ticketForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void this.handleTicketSubmit();
+    });
+
+    const closeTicketDialog = (): void => this.ticketDialog.close();
+    document.getElementById('ticket-close-btn')!.addEventListener('click', closeTicketDialog);
+    document.getElementById('ticket-cancel-btn')!.addEventListener('click', closeTicketDialog);
+  }
+
+  private openTicketDialog(): void {
+    this.ticketStatusEl.textContent = this.getSessionId()
+      ? ''
+      : 'Para enviar o chamado, autentique-se primeiro pelo chat. Seus dados continuarão preenchidos.';
+    this.ticketDialog.showModal();
+  }
+
+  private async handleTicketSubmit(): Promise<void> {
+    if (this.ticketSubmitBtn.disabled) return;
+
+    const title = this.ticketTitleInput.value.trim();
+    const category = this.ticketCategoryInput.value.trim();
+    const description = this.ticketDescriptionInput.value.trim();
+
+    if (!title || !category || !description) {
+      this.ticketStatusEl.textContent = 'Preencha o título, a categoria e a descrição.';
+      return;
+    }
+
+    this.ticketSubmitBtn.disabled = true;
+    this.ticketStatusEl.textContent = 'Enviando chamado...';
+
+    try {
+      await this.createTicket(title, category, description);
+      this.ticketStatusEl.textContent = 'Chamado aberto com sucesso.';
+      this.ticketForm.reset();
+    } catch (error) {
+      this.ticketStatusEl.textContent = error instanceof Error
+        ? error.message
+        : 'Não foi possível abrir o chamado.';
+    } finally {
+      this.ticketSubmitBtn.disabled = false;
+    }
   }
 
   private loadChatHistory(): void {
@@ -515,6 +606,38 @@ class ChatApp {
     }
 
     return payload;
+  }
+
+  private async createTicket(title: string, category: string, description: string): Promise<void> {
+    const authToken = this.getSessionId();
+    if (!authToken) {
+      throw new Error('Autentique-se primeiro enviando seu username pelo chat.');
+    }
+
+    const content = `Categoria: ${category}\n\n${description}`;
+    if (content.length > 10000) {
+      throw new Error('A descrição e a categoria juntas devem ter no máximo 10.000 caracteres.');
+    }
+
+    const response = await fetch(`${API_BASE_URL}/api/tickets`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`
+      },
+      body: JSON.stringify({ name: title, content })
+    });
+
+    if (response.status === 401 || response.status === 403) {
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+      localStorage.removeItem(AUTHENTICATED_USER_KEY);
+      this.conversations = [];
+      this.renderConversationHistory();
+      this.updateAuthenticationStatus();
+      throw new Error('A API não autorizou esta sessão. Autentique-se novamente pelo chat.');
+    }
+
+    await this.readApiResponse(response);
   }
 
   private async readEventStream(response: Response, onToken: (text: string) => void): Promise<void> {
